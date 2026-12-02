@@ -165,6 +165,13 @@
         </div>
       </div>
       <div class="control">
+        <div class="control-line" id="shape-label">Pluck shape</div>
+        <div class="presets" role="group" aria-labelledby="shape-label">
+          <button type="button" data-shape="full" aria-pressed="true">Full string</button>
+          <button type="button" data-shape="sharp" aria-pressed="false">Sharp pluck</button>
+        </div>
+      </div>
+      <div class="control">
         <div class="control-line"><label for="tension">Tension</label><output class="readout" for="tension" id="tension-value">100% of T₀</output></div>
         <input type="range" id="tension" min="25" max="400" step="0.1" value="100">
         <div class="range-ends" aria-hidden="true"><span>220 Hz</span><span>880 Hz</span></div>
@@ -213,9 +220,10 @@
   <details class="math">
     <summary>How the Fourier series works</summary>
     <div class="math-body">
-      <p>Pull the string to height <i>H</i> at <i>x</i> = <i>a</i>, with both ends fixed at zero. The two straight segments form the initial displacement. Releasing the string from rest gives each mode a cosine time dependence.</p>
+      <p>Pull the string to height <i>H</i> at <i>x</i> = <i>a</i>, with both ends fixed at zero. The full-string pluck connects the peak to both ends. The sharp pluck makes a narrow triangle extending up to 8% of the string length on each side of the peak. The rest of the string starts flat. Both shapes are released from rest.</p>
       <p class="equation"><i>y</i><sub><i>N</i></sub>(<i>x</i>, <i>t</i>) = ∑<sub><i>n</i>=1</sub><sup><i>N</i></sup> <i>b</i><sub><i>n</i></sub> sin(<i>n</i>π<i>x</i>/<i>L</i>) cos(2π<i>n</i><i>f</i><sub>1</sub><i>t</i>)</p>
-      <p class="equation"><i>b</i><sub><i>n</i></sub>/<i>H</i> = 2 sin(<i>n</i>π<i>p</i>) / [(<i>n</i>π)² <i>p</i>(1 − <i>p</i>)], &nbsp; <i>p</i> = <i>a</i>/<i>L</i>.</p>
+      <p class="equation">For the full-string pluck, <i>b</i><sub><i>n</i></sub>/<i>H</i> = 2 sin(<i>n</i>π<i>p</i>) / [(<i>n</i>π)² <i>p</i>(1 − <i>p</i>)], where <i>p</i> = <i>a</i>/<i>L</i>.</p>
+      <p class="equation">For the sharp pluck, <i>b</i><sub><i>n</i></sub>/<i>H</i> = 2<i>w</i> sin(<i>n</i>π<i>p</i>) [sin(<i>n</i>π<i>w</i>/2) / (<i>n</i>π<i>w</i>/2)]², where <i>w</i> = min(0.08, <i>p</i>, 1 − <i>p</i>).</p>
       <p class="equation"><i>f</i><sub>1</sub> = √(<i>T</i>/μ) / (2<i>L</i>) = 440 Hz · √(<i>T</i>/<i>T</i><sub>0</sub>).</p>
       <p>In the small-displacement model, the string’s length <i>L</i> and mass per unit length μ are fixed. <i>T</i><sub>0</sub> is the tension that tunes the string to A4. Quadruple the tension to raise the pitch one octave.</p>
       <p>A mode vanishes when the pluck falls on one of its nodes. A center pluck removes every even harmonic, and a quarter pluck removes every fourth harmonic. The pluck audio uses these same coefficients with a fading envelope. The animation slows the wave down so you can see it.</p>
@@ -235,18 +243,25 @@ function fundamentalAt(tension) {
   return A4_FREQUENCY * Math.sqrt(tension / A4_TENSION_PERCENT);
 }
 
-function coefficientsAt(position) {
+function sharpHalfWidth(position) {
+  return Math.min(8, position, 100 - position);
+}
+
+function coefficientsAt(position, shape) {
   const fraction = position / 100;
+  const halfWidthPercent = sharpHalfWidth(position);
+  const halfWidth = halfWidthPercent / 100;
   return Array.from({ length: MAX_MODES }, (_, index) => {
     const mode = index + 1;
     if (mode * position % 100 === 0) return 0;
     const angle = mode * Math.PI;
+    if (shape === "sharp") {
+      if (mode * halfWidthPercent % 200 === 0) return 0;
+      const phase = angle * halfWidth / 2;
+      return 2 * halfWidth * Math.sin(angle * fraction) * (Math.sin(phase) / phase) ** 2;
+    }
     return 2 * Math.sin(angle * fraction) / (angle ** 2 * fraction * (1 - fraction));
   });
-}
-
-function pluckShape(x, position) {
-  return x <= position ? x / position : (1 - x) / (1 - position);
 }
 
 const byId = (id) => document.getElementById(id);
@@ -262,6 +277,7 @@ const pluckButton = byId("play-pluck");
 const pureButton = byId("play-pure");
 const audioNote = byId("audio-note");
 const presets = [...document.querySelectorAll("[data-position]")];
+const shapeButtons = [...document.querySelectorAll("[data-shape]")];
 const frequencyFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const inHertz = (frequency) => frequencyFormat.format(frequency) + " Hz";
 
@@ -269,7 +285,8 @@ let position = Number(positionInput.value);
 let tension = Number(tensionInput.value);
 let count = Number(countInput.value);
 let inspected = 2;
-let coefficients = coefficientsAt(position);
+let pluckType = "full";
+let coefficients = coefficientsAt(position, pluckType);
 let motionStarted = null;
 let animationFrame = 0;
 let pointerId = null;
@@ -375,9 +392,14 @@ function drawString(now = performance.now()) {
   label(ctx, "L", right, height - 9, chartColors.text);
   label(ctx, "L/2", left + span / 2, height - 9, chartColors.text);
 
-  const releaseShape = [0, position / 100, 1].map((x) => [left + span * x, toY(pluckShape(x, position / 100))]);
+  const peak = position / 100;
+  const halfWidth = sharpHalfWidth(position) / 100;
+  const releaseShape = [[0, 0], [peak, 1], [1, 0]];
+  if (pluckType === "sharp") {
+    releaseShape.splice(1, 1, [peak - halfWidth, 0], [peak, 1], [peak + halfWidth, 0]);
+  }
   line(ctx, [[pluckX, toY(1)], [pluckX, bottom]], "#866f63", 1, [3, 5]);
-  line(ctx, releaseShape, chartColors.pluck, 1.6, [5, 5]);
+  line(ctx, releaseShape.map(([x, y]) => [left + span * x, toY(y)]), chartColors.pluck, 1.6, [5, 5]);
 
   const time = motionStarted === null ? 0 : Math.max(0, now - motionStarted) / 1000 / MOTION_SLOWDOWN;
   const fundamental = fundamentalAt(tension);
@@ -486,7 +508,7 @@ function drawMode() {
   const right = width - 14;
   const mid = height / 2;
   const pluckX = left + (right - left) * position / 100;
-  const zero = coefficients[inspected - 1] === 0;
+  const pluckOnNode = inspected * position % 100 === 0;
   line(ctx, [[left, mid], [right, mid]], chartColors.lightAxis);
   line(ctx, [[pluckX, 7], [pluckX, height - 7]], "#a36446", 1.25, [3, 4]);
   const samples = 320;
@@ -498,7 +520,7 @@ function drawMode() {
   for (let node = 0; node <= inspected; node++) {
     dot(ctx, left + (right - left) * node / inspected, mid, inspected > 16 ? 1.7 : 2.8, chartColors.included);
   }
-  if (zero) dot(ctx, pluckX, mid, 5, "#ffc39e", "#70442e");
+  if (pluckOnNode) dot(ctx, pluckX, mid, 5, "#ffc39e", "#70442e");
 }
 
 function syncMode() {
@@ -508,7 +530,7 @@ function syncMode() {
   byId("coefficient").textContent = "b" + String(inspected).replace(/\d/g, (digit) => "₀₁₂₃₄₅₆₇₈₉"[digit]) + "/H = " + signedValue(coefficient);
   byId("prev").disabled = inspected === 1;
   byId("next").disabled = inspected === MAX_MODES;
-  const pluckMarker = coefficient === 0 ? "The pluck lands on a node." : "Dashed line marks the pluck position.";
+  const pluckMarker = inspected * position % 100 === 0 ? "The pluck lands on a node." : "Dashed line marks the pluck position.";
   modeCanvas.setAttribute("aria-label", "Mode " + inspected + " has " + inspected + " half-waves. " + pluckMarker);
   drawMode();
   drawSpectrum();
@@ -529,6 +551,7 @@ function syncControls() {
   tensionInput.setAttribute("aria-valuetext", tension + " percent of reference tension, " + frequency);
   countInput.setAttribute("aria-valuetext", count + (count === 1 ? " mode" : " modes"));
   presets.forEach((button) => button.setAttribute("aria-pressed", Number(button.dataset.position) === position));
+  shapeButtons.forEach((button) => button.setAttribute("aria-pressed", button.dataset.shape === pluckType));
   fillRange(positionInput);
   fillRange(tensionInput);
   fillRange(countInput);
@@ -540,7 +563,11 @@ function setPosition(value) {
   if (position === nextPosition) return;
   position = nextPosition;
   positionInput.value = position;
-  coefficients = coefficientsAt(position);
+  updatePluck();
+}
+
+function updatePluck() {
+  coefficients = coefficientsAt(position, pluckType);
   stopPluckOnEdit();
   showRelease();
   syncControls();
@@ -596,6 +623,11 @@ countInput.addEventListener("input", () => {
   syncControls();
 });
 presets.forEach((button) => button.addEventListener("click", () => setPosition(Number(button.dataset.position))));
+shapeButtons.forEach((button) => button.addEventListener("click", () => {
+  if (pluckType === button.dataset.shape) return;
+  pluckType = button.dataset.shape;
+  updatePluck();
+}));
 byId("prev").addEventListener("click", () => setMode(inspected - 1));
 byId("next").addEventListener("click", () => setMode(inspected + 1));
 releaseButton.addEventListener("click", showRelease);
@@ -607,7 +639,7 @@ function syncAudio(kind) {
   pluckButton.lastElementChild.textContent = kind === "pluck" ? "Stop pluck" : "Play pluck";
   pureButton.lastElementChild.textContent = kind === "pure" ? "Stop A4" : "Pure A4";
   audioNote.textContent = kind === "pluck"
-    ? "Playing a " + inHertz(fundamentalAt(tension)) + " pluck at " + position + "% with " + count + (count === 1 ? " mode." : " modes.")
+    ? "Playing a " + inHertz(fundamentalAt(tension)) + (pluckType === "sharp" ? " sharp pluck" : " pluck") + " at " + position + "% with " + count + (count === 1 ? " mode." : " modes.")
     : kind === "pure" ? "Playing a 440 Hz sine tone." : "Pure A4 resets the string to 440 Hz.";
 }
 
