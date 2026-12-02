@@ -290,7 +290,6 @@ let coefficients = coefficientsAt(position, pluckType);
 let motionStarted = null;
 let animationFrame = 0;
 let pointerId = null;
-let audioTime = null;
 let audioContext;
 let activeVoice;
 let pendingSound = null;
@@ -568,7 +567,7 @@ function setPosition(value) {
 
 function updatePluck() {
   coefficients = coefficientsAt(position, pluckType);
-  stopPluckOnEdit();
+  stopSoundOnEdit();
   showRelease();
   syncControls();
 }
@@ -610,7 +609,7 @@ function setTension(value) {
   if (tension === value) return;
   tension = value;
   tensionInput.value = value;
-  stopPluckOnEdit();
+  stopSoundOnEdit();
   showRelease();
   syncControls();
 }
@@ -618,7 +617,7 @@ function setTension(value) {
 tensionInput.addEventListener("input", () => setTension(Number(tensionInput.value)));
 countInput.addEventListener("input", () => {
   count = Number(countInput.value);
-  stopPluckOnEdit();
+  stopSoundOnEdit();
   showRelease();
   syncControls();
 });
@@ -644,19 +643,25 @@ function syncAudio(kind) {
 }
 
 function stopSound() {
-  clearTimeout(audioTime);
   pendingSound = null;
-  if (activeVoice) {
+  const voice = activeVoice;
+  activeVoice = null;
+  if (voice) {
     const now = audioContext.currentTime;
-    activeVoice.bus.gain.cancelAndHoldAtTime(now);
-    activeVoice.bus.gain.linearRampToValueAtTime(0, now + 0.035);
-    activeVoice = null;
+    const end = Math.min(voice.end, now + 0.035);
+    // This gain belongs only to the stop fade, so no attack or decay
+    // automation needs to be cancelled or sampled mid-ramp.
+    if (end > now) {
+      voice.fade.gain.setValueAtTime(1, now);
+      voice.fade.gain.linearRampToValueAtTime(0, end);
+      voice.oscillators.forEach((oscillator) => oscillator.stop(end));
+    }
   }
   syncAudio();
 }
 
-function stopPluckOnEdit() {
-  if (activeVoice?.kind === "pluck" || pendingSound === "pluck") {
+function stopSoundOnEdit() {
+  if (activeVoice || pendingSound) {
     soundRequest++;
     stopSound();
   }
@@ -664,14 +669,15 @@ function stopPluckOnEdit() {
 
 async function play(kind) {
   const request = ++soundRequest;
-  const wasPlaying = activeVoice?.kind === kind;
-  stopSound();
-  if (wasPlaying) return;
-  pendingSound = kind;
-  const amplitudes = coefficients.slice(0, count);
-  const fundamental = fundamentalAt(tension);
-  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const wasPlaying = (activeVoice?.kind ?? pendingSound) === kind;
+  let bus, fade;
   try {
+    stopSound();
+    if (wasPlaying) return;
+    pendingSound = kind;
+    const amplitudes = coefficients.slice(0, count);
+    const fundamental = fundamentalAt(tension);
+    const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const Audio = window.AudioContext || window.webkitAudioContext;
     if (!Audio) throw new Error("Web Audio unavailable");
     audioContext ??= new Audio();
@@ -681,24 +687,38 @@ async function play(kind) {
     const start = audioContext.currentTime + 0.015;
     const duration = kind === "pure" ? 1.6 : 2.4;
     const end = start + duration;
-    const bus = audioContext.createGain();
+    bus = audioContext.createGain();
+    fade = audioContext.createGain();
     bus.gain.setValueAtTime(0, start);
     bus.gain.linearRampToValueAtTime(0.22, start + 0.012);
     bus.gain.setValueAtTime(0.22, end - 0.055);
     bus.gain.linearRampToValueAtTime(0, end);
-    bus.connect(audioContext.destination);
+    bus.connect(fade).connect(audioContext.destination);
+    const voice = { kind, fade, end, oscillators: [] };
+    const addOscillator = (oscillator, envelope) => {
+      voice.oscillators.push(oscillator);
+      oscillator.onended = () => {
+        oscillator.disconnect();
+        envelope?.disconnect();
+        if (--remaining !== 0) return;
+        bus.disconnect();
+        fade.disconnect();
+        if (activeVoice === voice) {
+          activeVoice = null;
+          syncAudio();
+        }
+      };
+    };
+    let remaining;
 
     if (kind === "pure") {
       const oscillator = audioContext.createOscillator();
       oscillator.frequency.value = A4_FREQUENCY;
       oscillator.connect(bus);
-      oscillator.start(start);
-      oscillator.stop(end);
-      oscillator.onended = () => bus.disconnect();
+      addOscillator(oscillator);
     } else {
       const phaseWaves = [1, -1].map((sign) => audioContext.createPeriodicWave(
         new Float32Array([0, sign]), new Float32Array([0, 0]), { disableNormalization: true }));
-      let running = 0;
       amplitudes.forEach((amplitude, index) => {
         const frequency = fundamental * (index + 1);
         if (amplitude === 0 || frequency >= audioContext.sampleRate / 2) return;
@@ -710,25 +730,33 @@ async function play(kind) {
         envelope.gain.setValueAtTime(gain, start);
         envelope.gain.exponentialRampToValueAtTime(gain * Math.exp(-(1.6 + 0.09 * index) * duration), end);
         oscillator.connect(envelope).connect(bus);
-        running++;
-        oscillator.start(start);
-        oscillator.stop(end);
-        oscillator.onended = () => {
-          envelope.disconnect();
-          if (--running === 0) bus.disconnect();
-        };
+        addOscillator(oscillator, envelope);
       });
     }
 
-    activeVoice = { kind, bus };
+    remaining = voice.oscillators.length;
+    if (!remaining) {
+      bus.disconnect();
+      fade.disconnect();
+      audioNote.textContent = "No audible modes at this setting.";
+      return;
+    }
+    voice.oscillators.forEach((oscillator) => {
+      oscillator.start(start);
+      oscillator.stop(end);
+    });
+    activeVoice = voice;
     syncAudio(kind);
     if (kind === "pluck" && !reduceMotion) startMotion();
-    audioTime = setTimeout(() => {
+  } catch (error) {
+    bus?.disconnect();
+    fade?.disconnect();
+    if (request === soundRequest) {
       activeVoice = null;
       syncAudio();
-    }, (duration + 0.02) * 1000);
-  } catch {
-    if (request === soundRequest) audioNote.textContent = "Sound playback is unavailable in this browser.";
+      audioNote.textContent = "Sound playback is unavailable in this browser.";
+      console.warn("String audio could not start:", error);
+    }
   } finally {
     if (request === soundRequest) pendingSound = null;
   }
@@ -741,7 +769,6 @@ pureButton.addEventListener("click", () => {
 });
 window.addEventListener("pagehide", () => {
   soundRequest++;
-  clearTimeout(audioTime);
   activeVoice = null;
   pendingSound = null;
   if (audioContext) {
