@@ -179,7 +179,7 @@
           <button type="button" class="audio-button primary" id="play-pluck" aria-pressed="false"><span class="play-icon" aria-hidden="true"></span><span>Play pluck</span></button>
           <button type="button" class="audio-button secondary" id="play-pure" aria-pressed="false"><span class="play-icon" aria-hidden="true"></span><span>Pure A4</span></button>
         </div>
-        <p class="audio-note" id="audio-note" aria-live="polite">Pure A4 is the 440 Hz reference.</p>
+        <p class="audio-note" id="audio-note" aria-live="polite">Pure A4 resets the string to 440 Hz.</p>
       </div>
     </section>
   </div>
@@ -226,12 +226,13 @@
 "use strict";
 
 const A4_FREQUENCY = 440;
+const A4_TENSION_PERCENT = 100;
 const MAX_MODES = 32;
 const MOTION_SLOWDOWN = 1000;
 const TAU = 2 * Math.PI;
 
 function fundamentalAt(tension) {
-  return A4_FREQUENCY * Math.sqrt(tension / 100);
+  return A4_FREQUENCY * Math.sqrt(tension / A4_TENSION_PERCENT);
 }
 
 function coefficientsAt(position) {
@@ -578,12 +579,16 @@ spectrumCanvas.addEventListener("click", (event) => {
   if (x >= left && x < right) setMode(1 + Math.floor((x - left) / step));
 });
 positionInput.addEventListener("input", () => setPosition(Number(positionInput.value)));
-tensionInput.addEventListener("input", () => {
-  tension = Number(tensionInput.value);
+function setTension(value) {
+  if (tension === value) return;
+  tension = value;
+  tensionInput.value = value;
   stopPluckOnEdit();
   showRelease();
   syncControls();
-});
+}
+
+tensionInput.addEventListener("input", () => setTension(Number(tensionInput.value)));
 countInput.addEventListener("input", () => {
   count = Number(countInput.value);
   stopPluckOnEdit();
@@ -603,7 +608,7 @@ function syncAudio(kind) {
   pureButton.lastElementChild.textContent = kind === "pure" ? "Stop A4" : "Pure A4";
   audioNote.textContent = kind === "pluck"
     ? "Playing a " + inHertz(fundamentalAt(tension)) + " pluck at " + position + "% with " + count + (count === 1 ? " mode." : " modes.")
-    : kind === "pure" ? "Playing a 440 Hz sine tone." : "Pure A4 is the 440 Hz reference.";
+    : kind === "pure" ? "Playing a 440 Hz sine tone." : "Pure A4 resets the string to 440 Hz.";
 }
 
 function stopSound() {
@@ -698,7 +703,10 @@ async function play(kind) {
 }
 
 pluckButton.addEventListener("click", () => play("pluck"));
-pureButton.addEventListener("click", () => play("pure"));
+pureButton.addEventListener("click", () => {
+  if (activeVoice?.kind !== "pure") setTension(A4_TENSION_PERCENT);
+  return play("pure");
+});
 window.addEventListener("pagehide", () => {
   soundRequest++;
   clearTimeout(audioTime);
