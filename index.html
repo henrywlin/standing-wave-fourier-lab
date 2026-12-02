@@ -127,7 +127,7 @@
 <header class="masthead">
   <div class="wrap">
     <div class="brand"><canvas id="mark" width="33" height="33" aria-hidden="true"></canvas> Wave Lab</div>
-    <div class="tuning">A4 &nbsp; 440 Hz</div>
+    <div class="tuning">String · <span id="fundamental">440 Hz</span></div>
   </div>
 </header>
 <main class="wrap">
@@ -165,6 +165,11 @@
         </div>
       </div>
       <div class="control">
+        <div class="control-line"><label for="tension">Tension</label><output class="readout" for="tension" id="tension-value">100% of T₀</output></div>
+        <input type="range" id="tension" min="25" max="400" step="0.1" value="100">
+        <div class="range-ends" aria-hidden="true"><span>220 Hz</span><span>880 Hz</span></div>
+      </div>
+      <div class="control">
         <div class="control-line"><label for="count">Modes in the sum</label><output class="readout" for="count" id="count-value">32 modes</output></div>
         <input type="range" id="count" min="1" max="32" value="32">
         <div class="range-ends" aria-hidden="true"><span>1</span><span>32</span></div>
@@ -174,7 +179,7 @@
           <button type="button" class="audio-button primary" id="play-pluck" aria-pressed="false"><span class="play-icon" aria-hidden="true"></span><span>Play pluck</span></button>
           <button type="button" class="audio-button secondary" id="play-pure" aria-pressed="false"><span class="play-icon" aria-hidden="true"></span><span>Pure A4</span></button>
         </div>
-        <p class="audio-note" id="audio-note" aria-live="polite">Both sounds have a 440 Hz fundamental.</p>
+        <p class="audio-note" id="audio-note" aria-live="polite">Pure A4 is the 440 Hz reference.</p>
       </div>
     </section>
   </div>
@@ -210,7 +215,9 @@
     <div class="math-body">
       <p>Pull the string to height <i>H</i> at <i>x</i> = <i>a</i>, with both ends fixed at zero. The two straight segments form the initial displacement. Releasing the string from rest gives each mode a cosine time dependence.</p>
       <p class="equation"><i>y</i><sub><i>N</i></sub>(<i>x</i>, <i>t</i>) = ∑<sub><i>n</i>=1</sub><sup><i>N</i></sup> <i>b</i><sub><i>n</i></sub> sin(<i>n</i>π<i>x</i>/<i>L</i>) cos(2π<i>n</i><i>f</i><sub>1</sub><i>t</i>)</p>
-      <p class="equation"><i>b</i><sub><i>n</i></sub>/<i>H</i> = 2 sin(<i>n</i>π<i>p</i>) / [(<i>n</i>π)² <i>p</i>(1 − <i>p</i>)], &nbsp; <i>p</i> = <i>a</i>/<i>L</i>, &nbsp; <i>f</i><sub>1</sub> = 440 Hz.</p>
+      <p class="equation"><i>b</i><sub><i>n</i></sub>/<i>H</i> = 2 sin(<i>n</i>π<i>p</i>) / [(<i>n</i>π)² <i>p</i>(1 − <i>p</i>)], &nbsp; <i>p</i> = <i>a</i>/<i>L</i>.</p>
+      <p class="equation"><i>f</i><sub>1</sub> = √(<i>T</i>/μ) / (2<i>L</i>) = 440 Hz · √(<i>T</i>/<i>T</i><sub>0</sub>).</p>
+      <p>In the small-displacement model, the string’s length <i>L</i> and mass per unit length μ are fixed. <i>T</i><sub>0</sub> is the tension that tunes the string to A4. Quadruple the tension to raise the pitch one octave.</p>
       <p>A mode vanishes when the pluck falls on one of its nodes. A center pluck removes every even harmonic, and a quarter pluck removes every fourth harmonic. The pluck audio uses these same coefficients with a fading envelope. The animation slows the wave down so you can see it.</p>
     </div>
   </details>
@@ -218,10 +225,14 @@
 <script>
 "use strict";
 
-const FUNDAMENTAL = 440;
+const A4_FREQUENCY = 440;
 const MAX_MODES = 32;
-const MOTION_SLOWDOWN = 440;
+const MOTION_SLOWDOWN = 1000;
 const TAU = 2 * Math.PI;
+
+function fundamentalAt(tension) {
+  return A4_FREQUENCY * Math.sqrt(tension / 100);
+}
 
 function coefficientsAt(position) {
   const fraction = position / 100;
@@ -239,6 +250,7 @@ function pluckShape(x, position) {
 
 const byId = (id) => document.getElementById(id);
 const positionInput = byId("position");
+const tensionInput = byId("tension");
 const countInput = byId("count");
 const stringCanvas = byId("string-plot");
 const spectrumCanvas = byId("spectrum");
@@ -249,9 +261,11 @@ const pluckButton = byId("play-pluck");
 const pureButton = byId("play-pure");
 const audioNote = byId("audio-note");
 const presets = [...document.querySelectorAll("[data-position]")];
-const number = new Intl.NumberFormat("en-US");
+const frequencyFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
+const inHertz = (frequency) => frequencyFormat.format(frequency) + " Hz";
 
 let position = Number(positionInput.value);
+let tension = Number(tensionInput.value);
 let count = Number(countInput.value);
 let inspected = 2;
 let coefficients = coefficientsAt(position);
@@ -365,8 +379,9 @@ function drawString(now = performance.now()) {
   line(ctx, releaseShape, chartColors.pluck, 1.6, [5, 5]);
 
   const time = motionStarted === null ? 0 : Math.max(0, now - motionStarted) / 1000 / MOTION_SLOWDOWN;
+  const fundamental = fundamentalAt(tension);
   const weights = coefficients.slice(0, count).map((coefficient, index) =>
-    coefficient * Math.cos(TAU * FUNDAMENTAL * (index + 1) * time));
+    coefficient * Math.cos(TAU * fundamental * (index + 1) * time));
   const samples = Math.max(256, Math.ceil(span));
   const points = Array.from({ length: samples + 1 }, (_, index) => {
     const x = index / samples;
@@ -385,7 +400,7 @@ function updateView() {
   releaseButton.setAttribute("aria-pressed", !moving);
   motionButton.setAttribute("aria-pressed", moving);
   byId("sum-label").textContent = moving ? "Moving Fourier sum" : "Fourier sum";
-  byId("plot-hint").textContent = moving ? "Slowed 440×" : "Drag to move the pluck point";
+  byId("plot-hint").textContent = moving ? "Slowed " + MOTION_SLOWDOWN + "×" : "Drag to move the pluck point";
 }
 
 function showRelease() {
@@ -488,7 +503,7 @@ function drawMode() {
 function syncMode() {
   const coefficient = coefficients[inspected - 1];
   byId("mode-number").textContent = String(inspected).padStart(2, "0");
-  byId("mode-frequency").textContent = number.format(FUNDAMENTAL * inspected) + " Hz";
+  byId("mode-frequency").textContent = inHertz(fundamentalAt(tension) * inspected);
   byId("coefficient").textContent = "b" + String(inspected).replace(/\d/g, (digit) => "₀₁₂₃₄₅₆₇₈₉"[digit]) + "/H = " + signedValue(coefficient);
   byId("prev").disabled = inspected === 1;
   byId("next").disabled = inspected === MAX_MODES;
@@ -504,12 +519,17 @@ function fillRange(input) {
 }
 
 function syncControls() {
+  const frequency = inHertz(fundamentalAt(tension));
   byId("position-value").textContent = position + "% of L";
+  byId("tension-value").textContent = tension + "% of T₀";
+  byId("fundamental").textContent = frequency;
   byId("count-value").textContent = count + (count === 1 ? " mode" : " modes");
   positionInput.setAttribute("aria-valuetext", position + " percent of string length");
+  tensionInput.setAttribute("aria-valuetext", tension + " percent of reference tension, " + frequency);
   countInput.setAttribute("aria-valuetext", count + (count === 1 ? " mode" : " modes"));
   presets.forEach((button) => button.setAttribute("aria-pressed", Number(button.dataset.position) === position));
   fillRange(positionInput);
+  fillRange(tensionInput);
   fillRange(countInput);
   syncMode();
 }
@@ -558,6 +578,12 @@ spectrumCanvas.addEventListener("click", (event) => {
   if (x >= left && x < right) setMode(1 + Math.floor((x - left) / step));
 });
 positionInput.addEventListener("input", () => setPosition(Number(positionInput.value)));
+tensionInput.addEventListener("input", () => {
+  tension = Number(tensionInput.value);
+  stopPluckOnEdit();
+  showRelease();
+  syncControls();
+});
 countInput.addEventListener("input", () => {
   count = Number(countInput.value);
   stopPluckOnEdit();
@@ -576,8 +602,8 @@ function syncAudio(kind) {
   pluckButton.lastElementChild.textContent = kind === "pluck" ? "Stop pluck" : "Play pluck";
   pureButton.lastElementChild.textContent = kind === "pure" ? "Stop A4" : "Pure A4";
   audioNote.textContent = kind === "pluck"
-    ? "Playing a pluck at " + position + "% with " + count + (count === 1 ? " mode." : " modes.")
-    : kind === "pure" ? "Playing a 440 Hz sine tone." : "Both sounds have a 440 Hz fundamental.";
+    ? "Playing a " + inHertz(fundamentalAt(tension)) + " pluck at " + position + "% with " + count + (count === 1 ? " mode." : " modes.")
+    : kind === "pure" ? "Playing a 440 Hz sine tone." : "Pure A4 is the 440 Hz reference.";
 }
 
 function stopSound() {
@@ -606,6 +632,7 @@ async function play(kind) {
   if (wasPlaying) return;
   pendingSound = kind;
   const amplitudes = coefficients.slice(0, count);
+  const fundamental = fundamentalAt(tension);
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   try {
     const Audio = window.AudioContext || window.webkitAudioContext;
@@ -626,7 +653,7 @@ async function play(kind) {
 
     if (kind === "pure") {
       const oscillator = audioContext.createOscillator();
-      oscillator.frequency.value = FUNDAMENTAL;
+      oscillator.frequency.value = A4_FREQUENCY;
       oscillator.connect(bus);
       oscillator.start(start);
       oscillator.stop(end);
@@ -636,7 +663,7 @@ async function play(kind) {
         new Float32Array([0, sign]), new Float32Array([0, 0]), { disableNormalization: true }));
       let running = 0;
       amplitudes.forEach((amplitude, index) => {
-        const frequency = FUNDAMENTAL * (index + 1);
+        const frequency = fundamental * (index + 1);
         if (amplitude === 0 || frequency >= audioContext.sampleRate / 2) return;
         const oscillator = audioContext.createOscillator();
         const envelope = audioContext.createGain();
