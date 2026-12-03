@@ -186,6 +186,7 @@
           <button type="button" class="audio-button primary" id="play-pluck" aria-pressed="false"><span class="play-icon" aria-hidden="true"></span><span>Play pluck</span></button>
           <button type="button" class="audio-button secondary" id="play-pure" aria-pressed="false"><span class="play-icon" aria-hidden="true"></span><span>Pure A4</span></button>
         </div>
+        <audio id="audio-output" preload="none" hidden></audio>
         <p class="audio-note" id="audio-note" aria-live="polite">Pure A4 resets the string to 440 Hz.</p>
       </div>
     </section>
@@ -279,6 +280,7 @@ const motionButton = byId("motion");
 const pluckButton = byId("play-pluck");
 const pureButton = byId("play-pure");
 const audioNote = byId("audio-note");
+const audioOutput = byId("audio-output");
 const presets = [...document.querySelectorAll("[data-position]")];
 const presetPosition = (button) => button.dataset.position === "1/3" ? ONE_THIRD_PERCENT : Number(button.dataset.position);
 const shapeButtons = [...document.querySelectorAll("[data-shape]")];
@@ -294,10 +296,7 @@ let coefficients = coefficientsAt(position, pluckType);
 let motionStarted = null;
 let animationFrame = 0;
 let pointerId = null;
-let audioContext;
 let activeVoice;
-let pendingSound = null;
-let soundRequest = 0;
 
 const chartColors = {
   grid: "#34494e", axis: "#758d8e", text: "#bfcecc", string: "#bdebb9",
@@ -649,123 +648,102 @@ function syncAudio(kind) {
     : kind === "pure" ? "Playing a 440 Hz sine tone." : "Pure A4 resets the string to 440 Hz.";
 }
 
+function makeAudioClip(kind, fundamental, amplitudes) {
+  const sampleRate = 48000;
+  const pure = kind === "pure";
+  const duration = pure ? 1.6 : 2.4;
+  const samples = new Float64Array(Math.round(sampleRate * duration));
+  const weights = pure ? [1] : amplitudes;
+
+  weights.forEach((amplitude, index) => {
+    const frequency = pure ? A4_FREQUENCY : fundamental * (index + 1);
+    if (amplitude === 0 || frequency >= sampleRate / 2) return;
+    const angle = TAU * frequency / sampleRate;
+    const decay = pure ? 1 : Math.exp(-(1.6 + 0.09 * index) / sampleRate);
+    const step = 2 * decay * Math.cos(angle);
+    const decaySquared = decay * decay;
+    let current = pure ? 0 : amplitude;
+    let next = amplitude * decay * (pure ? Math.sin(angle) : Math.cos(angle));
+    // Step through each exponentially damped sinusoid in sample order.
+    for (let i = 0; i < samples.length; i++) {
+      samples[i] += current;
+      const following = step * next - decaySquared * current;
+      current = next;
+      next = following;
+    }
+  });
+
+  const dataBytes = samples.length * 2;
+  const wav = new DataView(new ArrayBuffer(44 + dataBytes));
+  const writeTag = (offset, tag) => [...tag].forEach((char, i) => wav.setUint8(offset + i, char.charCodeAt(0)));
+  writeTag(0, "RIFF");
+  wav.setUint32(4, 36 + dataBytes, true);
+  writeTag(8, "WAVE");
+  writeTag(12, "fmt ");
+  wav.setUint32(16, 16, true);
+  wav.setUint16(20, 1, true); // PCM
+  wav.setUint16(22, 1, true); // Mono
+  wav.setUint32(24, sampleRate, true);
+  wav.setUint32(28, sampleRate * 2, true);
+  wav.setUint16(32, 2, true);
+  wav.setUint16(34, 16, true);
+  writeTag(36, "data");
+  wav.setUint32(40, dataBytes, true);
+  const attack = 0.012 * sampleRate;
+  const release = 0.055 * sampleRate;
+  for (let i = 0; i < samples.length; i++) {
+    const envelope = Math.min(1, i / attack, (samples.length - 1 - i) / release);
+    const sample = Math.max(-1, Math.min(1, 0.22 * envelope * samples[i]));
+    wav.setInt16(44 + 2 * i, Math.round(32767 * sample), true);
+  }
+  return new Blob([wav.buffer], { type: "audio/wav" });
+}
+
 function stopSound() {
-  pendingSound = null;
   const voice = activeVoice;
   activeVoice = null;
   if (voice) {
-    const now = audioContext.currentTime;
-    const end = Math.min(voice.end, now + 0.035);
-    // This gain belongs only to the stop fade, so no attack or decay
-    // automation needs to be cancelled or sampled mid-ramp.
-    if (end > now) {
-      voice.fade.gain.setValueAtTime(1, now);
-      voice.fade.gain.linearRampToValueAtTime(0, end);
-      voice.oscillators.forEach((oscillator) => oscillator.stop(end));
-    }
+    audioOutput.onended = null;
+    audioOutput.onerror = null;
+    audioOutput.pause();
+    audioOutput.removeAttribute("src");
+    audioOutput.load();
+    URL.revokeObjectURL(voice.url);
   }
   syncAudio();
 }
 
 function stopSoundOnEdit() {
-  if (activeVoice || pendingSound) {
-    soundRequest++;
-    stopSound();
-  }
+  if (activeVoice) stopSound();
 }
 
 async function play(kind) {
-  const request = ++soundRequest;
-  const wasPlaying = (activeVoice?.kind ?? pendingSound) === kind;
-  let bus, fade;
-  try {
+  const wasPlaying = activeVoice?.kind === kind;
+  stopSound();
+  if (wasPlaying) return;
+
+  let voice;
+  const fail = (error) => {
+    if (voice && activeVoice !== voice) return;
     stopSound();
-    if (wasPlaying) return;
-    pendingSound = kind;
-    const amplitudes = coefficients.slice(0, count);
-    const fundamental = fundamentalAt(tension);
-    const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const Audio = window.AudioContext || window.webkitAudioContext;
-    if (!Audio) throw new Error("Web Audio unavailable");
-    audioContext ??= new Audio();
-    await audioContext.resume();
-    if (request !== soundRequest) return;
-
-    const start = audioContext.currentTime + 0.015;
-    const duration = kind === "pure" ? 1.6 : 2.4;
-    const end = start + duration;
-    bus = audioContext.createGain();
-    fade = audioContext.createGain();
-    bus.gain.setValueAtTime(0, start);
-    bus.gain.linearRampToValueAtTime(0.22, start + 0.012);
-    bus.gain.setValueAtTime(0.22, end - 0.055);
-    bus.gain.linearRampToValueAtTime(0, end);
-    bus.connect(fade).connect(audioContext.destination);
-    const voice = { kind, fade, end, oscillators: [] };
-    const addOscillator = (oscillator, envelope) => {
-      voice.oscillators.push(oscillator);
-      oscillator.onended = () => {
-        oscillator.disconnect();
-        envelope?.disconnect();
-        if (--remaining !== 0) return;
-        bus.disconnect();
-        fade.disconnect();
-        if (activeVoice === voice) {
-          activeVoice = null;
-          syncAudio();
-        }
-      };
-    };
-    let remaining;
-
-    if (kind === "pure") {
-      const oscillator = audioContext.createOscillator();
-      oscillator.frequency.value = A4_FREQUENCY;
-      oscillator.connect(bus);
-      addOscillator(oscillator);
-    } else {
-      const phaseWaves = [1, -1].map((sign) => audioContext.createPeriodicWave(
-        new Float32Array([0, sign]), new Float32Array([0, 0]), { disableNormalization: true }));
-      amplitudes.forEach((amplitude, index) => {
-        const frequency = fundamental * (index + 1);
-        if (amplitude === 0 || frequency >= audioContext.sampleRate / 2) return;
-        const oscillator = audioContext.createOscillator();
-        const envelope = audioContext.createGain();
-        oscillator.frequency.value = frequency;
-        oscillator.setPeriodicWave(phaseWaves[amplitude > 0 ? 0 : 1]);
-        const gain = Math.abs(amplitude);
-        envelope.gain.setValueAtTime(gain, start);
-        envelope.gain.exponentialRampToValueAtTime(gain * Math.exp(-(1.6 + 0.09 * index) * duration), end);
-        oscillator.connect(envelope).connect(bus);
-        addOscillator(oscillator, envelope);
-      });
-    }
-
-    remaining = voice.oscillators.length;
-    if (!remaining) {
-      bus.disconnect();
-      fade.disconnect();
-      audioNote.textContent = "No audible modes at this setting.";
-      return;
-    }
-    voice.oscillators.forEach((oscillator) => {
-      oscillator.start(start);
-      oscillator.stop(end);
-    });
+    audioNote.textContent = "Sound couldn’t start. Tap play to try again.";
+    console.warn("String audio could not start:", error);
+  };
+  try {
+    const clip = makeAudioClip(kind, fundamentalAt(tension), coefficients.slice(0, count));
+    voice = { kind, url: URL.createObjectURL(clip) };
     activeVoice = voice;
+    audioOutput.onended = () => {
+      if (activeVoice === voice) stopSound();
+    };
+    audioOutput.onerror = () => fail(audioOutput.error);
+    audioOutput.src = voice.url;
     syncAudio(kind);
-    if (kind === "pluck" && !reduceMotion) startMotion();
+    // Start media playback directly in the tap handler for Safari on iPhone.
+    await audioOutput.play();
+    if (activeVoice === voice && kind === "pluck" && !matchMedia("(prefers-reduced-motion: reduce)").matches) startMotion();
   } catch (error) {
-    bus?.disconnect();
-    fade?.disconnect();
-    if (request === soundRequest) {
-      activeVoice = null;
-      syncAudio();
-      audioNote.textContent = "Sound playback is unavailable in this browser.";
-      console.warn("String audio could not start:", error);
-    }
-  } finally {
-    if (request === soundRequest) pendingSound = null;
+    fail(error);
   }
 }
 
@@ -775,15 +753,8 @@ pureButton.addEventListener("click", () => {
   return play("pure");
 });
 window.addEventListener("pagehide", () => {
-  soundRequest++;
-  activeVoice = null;
-  pendingSound = null;
-  if (audioContext) {
-    void audioContext.close();
-    audioContext = null;
-  }
+  stopSound();
   showRelease();
-  syncAudio();
 });
 
 const observer = new ResizeObserver(() => {
