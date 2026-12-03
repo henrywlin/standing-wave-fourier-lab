@@ -97,9 +97,8 @@
   #mode-plot { height: 98px; margin: 7px 0; }
   .math { margin: 20px 0 38px; border-block: 1px solid var(--line); padding: 14px 1px; }
   .math summary { cursor: pointer; width: fit-content; color: var(--green); font-weight: 650; }
-  .math-body { max-width: 74ch; margin-top: 12px; line-height: 1.6; }
-  .math-body p + p { margin-top: 10px; }
-  .equation { font: 1.17rem/1.6 var(--serif); overflow-wrap: anywhere; }
+  .math-body { max-width: 74ch; margin: 12px 0 0; padding-left: 1.5rem; line-height: 1.6; }
+  .math-body li + li { margin-top: 10px; }
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
   @media (max-width: 1050px) {
     .wrap { width: calc(100% - 48px); }
@@ -220,15 +219,12 @@
 
   <details class="math">
     <summary>How the Fourier series works</summary>
-    <div class="math-body">
-      <p>Pull the string to height <i>H</i> at <i>x</i> = <i>a</i>, with both ends fixed at zero. The full-string pluck connects the peak to both ends. The sharp pluck makes a narrow triangle extending up to 8% of the string length on each side of the peak. The rest of the string starts flat. Both shapes are released from rest.</p>
-      <p class="equation"><i>y</i><sub><i>N</i></sub>(<i>x</i>, <i>t</i>) = ∑<sub><i>n</i>=1</sub><sup><i>N</i></sup> <i>b</i><sub><i>n</i></sub> sin(<i>n</i>π<i>x</i>/<i>L</i>) cos(2π<i>n</i><i>f</i><sub>1</sub><i>t</i>)</p>
-      <p class="equation">For the full-string pluck, <i>b</i><sub><i>n</i></sub>/<i>H</i> = 2 sin(<i>n</i>π<i>p</i>) / [(<i>n</i>π)² <i>p</i>(1 − <i>p</i>)], where <i>p</i> = <i>a</i>/<i>L</i>.</p>
-      <p class="equation">For the sharp pluck, <i>b</i><sub><i>n</i></sub>/<i>H</i> = 2<i>w</i> sin(<i>n</i>π<i>p</i>) [sin(<i>n</i>π<i>w</i>/2) / (<i>n</i>π<i>w</i>/2)]², where <i>w</i> = min(0.08, <i>p</i>, 1 − <i>p</i>).</p>
-      <p class="equation"><i>f</i><sub>1</sub> = √(<i>T</i>/μ) / (2<i>L</i>) = 440 Hz · √(<i>T</i>/<i>T</i><sub>0</sub>).</p>
-      <p>In the small-displacement model, the string’s length <i>L</i> and mass per unit length μ are fixed. <i>T</i><sub>0</sub> is the tension that tunes the string to A4. Quadruple the tension to raise the pitch one octave.</p>
-      <p>A mode vanishes when the pluck falls on one of its nodes. A center pluck removes every even harmonic, a one-third pluck removes every third harmonic, and a quarter pluck removes every fourth harmonic. The pluck audio uses these same coefficients with a fading envelope. The animation slows the wave down so you can see it.</p>
-    </div>
+    <ol class="math-body">
+      <li><strong>Middle pluck.</strong> With Full string selected, plucking in the middle sounds close to a pure tone. The fundamental mode (<i>n</i> = 1) alone gives a good approximation of the starting shape.</li>
+      <li><strong>Near an end or sharp pluck.</strong> These shapes need more modes for a good approximation. The stronger overtones make the sound less like a pure tone.</li>
+      <li><strong>Selection rules.</strong> A mode is absent when the pluck point is at one of its nodes. At 1/2, modes 2, 4, 6, … disappear. At 1/3, modes 3, 6, 9, … disappear. At 1/4, modes 4, 8, 12, … disappear.</li>
+      <li><strong>Tension and pitch.</strong> A mode has angular frequency ω = <i>vk</i>, with wave speed <i>v</i> = √(<i>T</i>/μ). For a fixed string length, each mode’s wavenumber <i>k</i> stays fixed. Increasing the tension <i>T</i> raises the pitch.</li>
+    </ol>
   </details>
 </main>
 <script>
